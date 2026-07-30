@@ -12,6 +12,8 @@
 //                         (usually the same as PROTON_SMTP_USER)
 //   ALLOWED_ORIGIN     - the origin allowed to call this function,
 //                         e.g. https://your-username.github.io
+//   TURNSTILE_SECRET_KEY - secret key from the Cloudflare Turnstile widget,
+//                         used to verify the token sent by the browser
 
 import nodemailer from 'nodemailer';
 
@@ -37,6 +39,21 @@ function isValidEmail(email) {
   return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
+async function verifyTurnstile(token, remoteIp) {
+  const body = new URLSearchParams();
+  body.append('secret', process.env.TURNSTILE_SECRET_KEY);
+  body.append('response', token);
+  if (remoteIp) body.append('remoteip', remoteIp);
+
+  const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+    method: 'POST',
+    body,
+  });
+
+  const data = await response.json();
+  return data.success === true;
+}
+
 export default async function handler(req, res) {
   setCorsHeaders(res);
 
@@ -50,7 +67,19 @@ export default async function handler(req, res) {
     return;
   }
 
-  const { name, email, message } = req.body || {};
+  const { name, email, message, turnstileToken } = req.body || {};
+
+  if (!turnstileToken) {
+    res.status(400).json({ error: 'Missing verification token' });
+    return;
+  }
+
+  const remoteIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim();
+  const turnstileOk = await verifyTurnstile(turnstileToken, remoteIp);
+  if (!turnstileOk) {
+    res.status(403).json({ error: 'Verification failed' });
+    return;
+  }
 
   if (!name || !email || !message) {
     res.status(400).json({ error: 'Missing required fields' });
